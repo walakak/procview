@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>procview · Linux 机器体检</title>
+<style>
+:root{--bg:#0b1020;--card:#141b2d;--line:#25304a;--txt:#e6ecf7;--dim:#8ea0bf;--accent:#38bdf8;--good:#34d399;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+body{margin:0;font-family:ui-sans-serif,system-ui,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--txt)}
+header{display:flex;align-items:center;gap:14px;padding:18px 24px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{font-size:22px;font-weight:700;letter-spacing:.02em}
+.brand .ver{font-size:11px;font-weight:500;color:var(--accent);border:1px solid var(--accent);border-radius:99px;padding:2px 7px;vertical-align:middle;margin-left:4px}
+.sub{color:var(--dim);font-size:13px}
+.right{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
+.dot{width:8px;height:8px;border-radius:50%;background:#475569;display:inline-block}
+.dot.ok{background:var(--good);box-shadow:0 0 8px var(--good)}
+.dot.bad{background:var(--bad)}
+main{padding:18px 24px 40px;max-width:1200px;margin:0 auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card.big{grid-column:span 2}
+@media (max-width:640px){.card.big{grid-column:span 1}}
+.label{font-size:12px;color:var(--dim);letter-spacing:.08em}
+.value{font-size:24px;font-weight:600;margin:6px 0 8px;font-variant-numeric:tabular-nums}
+.card.big .value{font-size:34px;color:#7dd3fc}
+.bar{height:6px;background:#1f2a44;border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#0ea5e9,#38bdf8);transition:width .4s}
+.meta{font-size:12px;color:var(--dim);margin-top:8px}
+.tablewrap{margin-top:22px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card)}
+.toolbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)}
+.toolbar h2{margin:0;font-size:15px;font-weight:600}
+.sortbtns button{background:#1b2540;color:var(--dim);border:1px solid var(--line);border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer;margin-left:6px}
+.sortbtns button.active{color:#0b1020;background:var(--accent);border-color:var(--accent);font-weight:600}
+.scroll{max-height:62vh;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{position:sticky;top:0;background:#101829;text-align:left;padding:8px 10px;color:var(--dim);font-weight:500;border-bottom:1px solid var(--line);z-index:1}
+td{padding:6px 10px;border-bottom:1px solid #1a2338;white-space:nowrap}
+tr:hover td{background:#182238}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.mono{font-variant-numeric:tabular-nums}
+.cmd{font-family:ui-monospace,Menlo,Consolas,monospace;color:#cbd5e1;max-width:640px;overflow:hidden;text-overflow:ellipsis}
+.st{display:inline-block;min-width:18px;text-align:center;border-radius:4px;font-size:11px;font-weight:700;padding:1px 4px}
+.st-R{color:#0b1020;background:var(--good)}
+.st-Z{color:#0b1020;background:var(--bad)}
+.st-D{color:#0b1020;background:var(--warn)}
+.st-S,.st-I,.st-T,.st-t{color:var(--dim);background:#243252}
+.empty{padding:24px;color:var(--dim);text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">procview<span class="ver">0.5</span></div>
+  <div class="sub">Linux 机器体检 · 读 /proc · 每 2 秒刷新</div>
+  <div class="right"><span id="status" class="dot"></span><span id="updated">连接中…</span></div>
+</header>
+<main>
+  <section class="cards">
+    <div class="card big">
+      <div class="label">CPU 使用</div>
+      <div class="value" id="cpu">—</div>
+      <div class="bar"><i id="cpuBar"></i></div>
+      <div class="meta" id="cpuMeta">—</div>
+    </div>
+    <div class="card">
+      <div class="label">内存</div>
+      <div class="value" id="mem">—</div>
+      <div class="bar"><i id="memBar"></i></div>
+      <div class="meta" id="memMeta">—</div>
+    </div>
+    <div class="card">
+      <div class="label">交换</div>
+      <div class="value" id="swap">—</div>
+      <div class="meta" id="swapMeta">—</div>
+    </div>
+    <div class="card">
+      <div class="label">运行时长</div>
+      <div class="value" id="uptime">—</div>
+      <div class="meta" id="load">—</div>
+    </div>
+    <div class="card">
+      <div class="label">进程</div>
+      <div class="value" id="procs">—</div>
+      <div class="meta" id="zombie">—</div>
+    </div>
+  </section>
+  <section class="tablewrap">
+    <div class="toolbar">
+      <h2>进程</h2>
+      <div class="sortbtns">
+        <button id="sortCpu" class="active">按 CPU</button>
+        <button id="sortMem">按内存</button>
+      </div>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>PID</th><th>状态</th><th class="num">%CPU</th><th class="num">内存 (MiB)</th><th>命令</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let sort = 'cpu';
+let timer = null;
+
+function esc(s) {
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtUptime(sec) {
+  const s = Math.floor(sec);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d + ' 天 ' + h + ' 小时 ' + m + ' 分';
+}
+function update(d) {
+  $('cpu').textContent = d.cpu_percent.toFixed(1) + '%';
+  $('cpuBar').style.width = Math.min(100, d.cpu_percent) + '%';
+  $('cpuMeta').textContent = d.cpus + ' 核 · 负载 ' + d.load.map(x => x.toFixed(2)).join(' / ');
+  $('mem').textContent = (d.memory.used_kb / 1024).toFixed(0) + ' / ' + (d.memory.total_kb / 1024).toFixed(0) + ' MiB';
+  $('memBar').style.width = Math.min(100, d.memory.used_percent) + '%';
+  $('memMeta').textContent = d.memory.used_percent.toFixed(1) + '% 已用 · 可用 ' + (d.memory.available_kb / 1024).toFixed(0) + ' MiB';
+  $('swap').textContent = (d.swap.used_kb / 1024).toFixed(0) + ' / ' + (d.swap.total_kb / 1024).toFixed(0) + ' MiB';
+  $('swapMeta').textContent = d.swap.total_kb
+    ? (d.swap.used_kb * 100 / d.swap.total_kb).toFixed(1) + '% 已用'
+    : '没有交换空间';
+  $('uptime').textContent = fmtUptime(d.uptime_seconds);
+  $('load').textContent = '负载 ' + d.load.map(x => x.toFixed(2)).join(' / ');
+  $('procs').textContent = d.processes_total;
+  $('zombie').textContent = '僵尸 ' + d.zombies;
+  $('tbody').innerHTML = d.processes.map(p =>
+    '<tr><td class="mono">' + p.pid + '</td>' +
+    '<td><span class="st st-' + p.state + '">' + p.state + '</span></td>' +
+    '<td class="num">' + p.cpu_percent.toFixed(1) + '</td>' +
+    '<td class="num">' + (p.rss_kb / 1024).toFixed(1) + '</td>' +
+    '<td class="cmd" title="' + esc(p.command) + '">' + esc(p.command) + '</td></tr>'
+  ).join('');
+}
+async function tick() {
+  try {
+    const r = await fetch('/api/stats?sort=' + sort);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    update(d);
+    $('status').className = 'dot ok';
+    $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    $('status').className = 'dot bad';
+    $('updated').textContent = '连接断开，重试中…';
+  }
+}
+function setSort(next) {
+  if (sort === next) return;
+  sort = next;
+  $('sortCpu').classList.toggle('active', sort === 'cpu');
+  $('sortMem').classList.toggle('active', sort === 'mem');
+  tick();
+}
+$('sortCpu').addEventListener('click', () => setSort('cpu'));
+$('sortMem').addEventListener('click', () => setSort('mem'));
+tick();
+timer = setInterval(tick, 2000);
+</script>
+</body>
+</html>

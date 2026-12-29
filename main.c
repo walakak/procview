@@ -1,10 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <dirent.h>
+#include <errno.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -318,51 +321,51 @@ static void print_report(const Snapshot *s, int live)
         printf("... 还有 %d 个进程（-s mem 按内存排）\n", s->n_procs - shown);
 }
 
-static void json_print_string(const char *s)
+static void json_print_string(FILE *out, const char *s)
 {
-    putchar('"');
+    fputc('"', out);
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
         switch (*p) {
-        case '"': fputs("\\\"", stdout); break;
-        case '\\': fputs("\\\\", stdout); break;
-        case '\b': fputs("\\b", stdout); break;
-        case '\f': fputs("\\f", stdout); break;
-        case '\n': fputs("\\n", stdout); break;
-        case '\r': fputs("\\r", stdout); break;
-        case '\t': fputs("\\t", stdout); break;
+        case '"': fputs("\\\"", out); break;
+        case '\\': fputs("\\\\", out); break;
+        case '\b': fputs("\\b", out); break;
+        case '\f': fputs("\\f", out); break;
+        case '\n': fputs("\\n", out); break;
+        case '\r': fputs("\\r", out); break;
+        case '\t': fputs("\\t", out); break;
         default:
             if (*p < 0x20)
-                printf("\\u%04x", *p);
+                fprintf(out, "\\u%04x", *p);
             else
-                putchar(*p);
+                fputc(*p, out);
         }
     }
-    putchar('"');
+    fputc('"', out);
 }
 
-static void print_json(const Snapshot *s)
+static void write_json(FILE *out, const Snapshot *s)
 {
-    printf("{\n");
-    printf("  \"uptime_seconds\": %.2f,\n", s->up);
-    printf("  \"load\": [%.2f, %.2f, %.2f],\n", s->l1, s->l5, s->l15);
-    printf("  \"cpus\": %ld,\n", s->ncpu);
-    printf("  \"cpu_percent\": %.2f,\n", s->cpu);
-    printf("  \"memory\": {\"total_kb\": %llu, \"available_kb\": %llu, \"used_kb\": %llu, \"used_percent\": %.1f},\n",
-           s->mem_total, s->mem_avail, s->mem_used,
-           s->mem_total ? (double)s->mem_used * 100.0 / (double)s->mem_total : 0.0);
-    printf("  \"swap\": {\"total_kb\": %llu, \"free_kb\": %llu, \"used_kb\": %llu},\n",
-           s->swap_total, s->swap_free, s->swap_used);
-    printf("  \"processes_total\": %d,\n", s->n_procs);
-    printf("  \"zombies\": %d,\n", s->zombies);
-    printf("  \"processes\": [\n");
+    fprintf(out, "{\n");
+    fprintf(out, "  \"uptime_seconds\": %.2f,\n", s->up);
+    fprintf(out, "  \"load\": [%.2f, %.2f, %.2f],\n", s->l1, s->l5, s->l15);
+    fprintf(out, "  \"cpus\": %ld,\n", s->ncpu);
+    fprintf(out, "  \"cpu_percent\": %.2f,\n", s->cpu);
+    fprintf(out, "  \"memory\": {\"total_kb\": %llu, \"available_kb\": %llu, \"used_kb\": %llu, \"used_percent\": %.1f},\n",
+            s->mem_total, s->mem_avail, s->mem_used,
+            s->mem_total ? (double)s->mem_used * 100.0 / (double)s->mem_total : 0.0);
+    fprintf(out, "  \"swap\": {\"total_kb\": %llu, \"free_kb\": %llu, \"used_kb\": %llu},\n",
+            s->swap_total, s->swap_free, s->swap_used);
+    fprintf(out, "  \"processes_total\": %d,\n", s->n_procs);
+    fprintf(out, "  \"zombies\": %d,\n", s->zombies);
+    fprintf(out, "  \"processes\": [\n");
     for (int i = 0; i < s->n_procs; i++) {
         const Proc *p = &s->procs[i];
-        printf("    {\"pid\": %d, \"state\": \"%c\", \"cpu_percent\": %.2f, \"rss_kb\": %llu, \"command\": ",
-               p->pid, p->state, p->cpu_pct, p->rss_kb);
-        json_print_string(p->comm);
-        printf("}%s\n", i + 1 < s->n_procs ? "," : "");
+        fprintf(out, "    {\"pid\": %d, \"state\": \"%c\", \"cpu_percent\": %.2f, \"rss_kb\": %llu, \"command\": ",
+                p->pid, p->state, p->cpu_pct, p->rss_kb);
+        json_print_string(out, p->comm);
+        fprintf(out, "}%s\n", i + 1 < s->n_procs ? "," : "");
     }
-    printf("  ]\n}\n");
+    fprintf(out, "  ]\n}\n");
 }
 
 static volatile sig_atomic_t g_stop = 0;
@@ -446,29 +449,221 @@ static int run_live(int by_mem)
     return 0;
 }
 
+static int send_all(int fd, const char *data, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, data + off, len - off, 0);
+        if (n <= 0)
+            return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static void http_send(int fd, int code, const char *reason, const char *ctype,
+                      const char *body, size_t len)
+{
+    char header[512];
+    int hlen = snprintf(header, sizeof header,
+        "HTTP/1.1 %d %s\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %zu\r\n"
+        "Cache-Control: no-store\r\n"
+        "Connection: close\r\n"
+        "\r\n",
+        code, reason, ctype, len);
+    if (hlen > 0)
+        send_all(fd, header, (size_t)hlen);
+    if (len > 0)
+        send_all(fd, body, len);
+}
+
+static char *read_whole_file(const char *path, size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz < 0 || sz > 16 * 1024 * 1024) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = '\0';
+    *out_len = got;
+    return buf;
+}
+
+static void handle_client(int fd, const char *webroot)
+{
+    char req[4096];
+    size_t len = 0;
+    while (len < sizeof req - 1) {
+        ssize_t n = recv(fd, req + len, sizeof req - 1 - len, 0);
+        if (n <= 0)
+            break;
+        len += (size_t)n;
+        req[len] = '\0';
+        if (strstr(req, "\r\n\r\n"))
+            break;
+    }
+    if (len == 0)
+        return;
+
+    char method[8] = {0}, target[512] = {0};
+    if (sscanf(req, "%7s %511s", method, target) != 2) {
+        const char *msg = "bad request\n";
+        http_send(fd, 400, "Bad Request", "text/plain; charset=utf-8", msg, strlen(msg));
+        return;
+    }
+    if (strcmp(method, "GET") != 0) {
+        const char *msg = "only GET\n";
+        http_send(fd, 405, "Method Not Allowed", "text/plain; charset=utf-8", msg, strlen(msg));
+        return;
+    }
+
+    char *query = strchr(target, '?');
+    int want_mem = 0;
+    if (query) {
+        *query++ = '\0';
+        if (strstr(query, "sort=mem"))
+            want_mem = 1;
+    }
+
+    if (strcmp(target, "/api/stats") == 0) {
+        static Snapshot snap;
+        if (collect_snapshot(&snap, want_mem) != 0) {
+            const char *msg = "collect failed\n";
+            http_send(fd, 500, "Internal Server Error", "text/plain; charset=utf-8", msg, strlen(msg));
+            return;
+        }
+        char *buf = NULL;
+        size_t blen = 0;
+        FILE *m = open_memstream(&buf, &blen);
+        if (!m) {
+            const char *msg = "oom\n";
+            http_send(fd, 500, "Internal Server Error", "text/plain; charset=utf-8", msg, strlen(msg));
+            return;
+        }
+        write_json(m, &snap);
+        fclose(m);
+        http_send(fd, 200, "OK", "application/json; charset=utf-8", buf, blen);
+        free(buf);
+        return;
+    }
+
+    if (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/index.html", webroot);
+        size_t flen = 0;
+        char *body = read_whole_file(path, &flen);
+        if (!body) {
+            const char *msg = "index.html not found\n";
+            http_send(fd, 404, "Not Found", "text/plain; charset=utf-8", msg, strlen(msg));
+            return;
+        }
+        http_send(fd, 200, "OK", "text/html; charset=utf-8", body, flen);
+        free(body);
+        return;
+    }
+
+    const char *nf = "not found\n";
+    http_send(fd, 404, "Not Found", "text/plain; charset=utf-8", nf, strlen(nf));
+}
+
+static int run_serve(int port, const char *webroot)
+{
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) {
+        perror("procview: socket");
+        return 1;
+    }
+    int yes = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof addr) != 0) {
+        perror("procview: bind");
+        close(srv);
+        return 1;
+    }
+    if (listen(srv, 16) != 0) {
+        perror("procview: listen");
+        close(srv);
+        return 1;
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sig;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    printf("procview 0.5 — 网页界面在 http://localhost:%d/（Ctrl+C 退出）\n", port);
+    fflush(stdout);
+
+    while (!g_stop) {
+        struct sockaddr_in cli;
+        socklen_t cl = sizeof cli;
+        int fd = accept(srv, (struct sockaddr *)&cli, &cl);
+        if (fd < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        handle_client(fd, webroot);
+        close(fd);
+    }
+    close(srv);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int by_mem = 0;
     int json = 0;
     int live = 0;
+    int serve = 0;
+    int port = 18080;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) {
             json = 1;
         } else if (strcmp(argv[i], "--live") == 0) {
             live = 1;
+        } else if (strcmp(argv[i], "--serve") == 0) {
+            serve = 1;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
+                port = atoi(argv[++i]);
         } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
             i++;
             if (strcmp(argv[i], "mem") == 0)
                 by_mem = 1;
             else if (strcmp(argv[i], "cpu") != 0) {
-                fprintf(stderr, "用法: %s [-s cpu|mem] [--json] [--live]\n", argv[0]);
+                fprintf(stderr, "用法: %s [-s cpu|mem] [--json] [--live] [--serve [端口]]\n", argv[0]);
                 return 2;
             }
         } else if (strcmp(argv[i], "-s") == 0) {
-            fprintf(stderr, "用法: %s [-s cpu|mem] [--json] [--live]\n", argv[0]);
+            fprintf(stderr, "用法: %s [-s cpu|mem] [--json] [--live] [--serve [端口]]\n", argv[0]);
             return 2;
         } else {
-            fprintf(stderr, "用法: %s [-s cpu|mem] [--json] [--live]\n", argv[0]);
+            fprintf(stderr, "用法: %s [-s cpu|mem] [--json] [--live] [--serve [端口]]\n", argv[0]);
             return 2;
         }
     }
@@ -477,6 +672,8 @@ int main(int argc, char **argv)
     if (clk_tck < 1)
         clk_tck = 100;
 
+    if (serve)
+        return run_serve(port, "web");
     if (live)
         return run_live(by_mem);
 
@@ -485,7 +682,7 @@ int main(int argc, char **argv)
         return 1;
 
     if (json)
-        print_json(&snap);
+        write_json(stdout, &snap);
     else
         print_report(&snap, 0);
     return 0;
