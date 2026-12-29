@@ -190,6 +190,28 @@ static const Proc *find_proc(const Proc *arr, int n, int pid)
 
 static int sort_by_mem;
 
+static void json_print_string(const char *s)
+{
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+        case '"': fputs("\\\"", stdout); break;
+        case '\\': fputs("\\\\", stdout); break;
+        case '\b': fputs("\\b", stdout); break;
+        case '\f': fputs("\\f", stdout); break;
+        case '\n': fputs("\\n", stdout); break;
+        case '\r': fputs("\\r", stdout); break;
+        case '\t': fputs("\\t", stdout); break;
+        default:
+            if (*p < 0x20)
+                printf("\\u%04x", *p);
+            else
+                putchar(*p);
+        }
+    }
+    putchar('"');
+}
+
 static int cmp_proc(const void *a, const void *b)
 {
     const Proc *pa = a, *pb = b;
@@ -206,20 +228,23 @@ static int cmp_proc(const void *a, const void *b)
 int main(int argc, char **argv)
 {
     int by_mem = 0;
+    int json = 0;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json = 1;
+        } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
             i++;
             if (strcmp(argv[i], "mem") == 0)
                 by_mem = 1;
             else if (strcmp(argv[i], "cpu") != 0) {
-                fprintf(stderr, "用法: %s [-s cpu|mem]\n", argv[0]);
+                fprintf(stderr, "用法: %s [-s cpu|mem] [--json]\n", argv[0]);
                 return 2;
             }
         } else if (strcmp(argv[i], "-s") == 0) {
-            fprintf(stderr, "用法: %s [-s cpu|mem]\n", argv[0]);
+            fprintf(stderr, "用法: %s [-s cpu|mem] [--json]\n", argv[0]);
             return 2;
         } else {
-            fprintf(stderr, "用法: %s [-s cpu|mem]\n", argv[0]);
+            fprintf(stderr, "用法: %s [-s cpu|mem] [--json]\n", argv[0]);
             return 2;
         }
     }
@@ -296,7 +321,32 @@ int main(int argc, char **argv)
     if (ncpu < 1)
         ncpu = 1;
 
-    printf("procview 0.2 — Linux 机器体检\n");
+    if (json) {
+        printf("{\n");
+        printf("  \"uptime_seconds\": %.2f,\n", up);
+        printf("  \"load\": [%.2f, %.2f, %.2f],\n", l1, l5, l15);
+        printf("  \"cpus\": %ld,\n", ncpu);
+        printf("  \"cpu_percent\": %.2f,\n", cpu);
+        printf("  \"memory\": {\"total_kb\": %llu, \"available_kb\": %llu, \"used_kb\": %llu, \"used_percent\": %.1f},\n",
+               mem_total, mem_avail, mem_used,
+               mem_total ? (double)mem_used * 100.0 / (double)mem_total : 0.0);
+        printf("  \"swap\": {\"total_kb\": %llu, \"free_kb\": %llu, \"used_kb\": %llu},\n",
+               swap_total, swap_free, swap_used);
+        printf("  \"processes_total\": %d,\n", n_after);
+        printf("  \"zombies\": %d,\n", zombies);
+        printf("  \"processes\": [\n");
+        for (int i = 0; i < n_after; i++) {
+            Proc *p = &after[i];
+            printf("    {\"pid\": %d, \"state\": \"%c\", \"cpu_percent\": %.2f, \"rss_kb\": %llu, \"command\": ",
+                   p->pid, p->state, p->cpu_pct, p->rss_kb);
+            json_print_string(p->comm);
+            printf("}%s\n", i + 1 < n_after ? "," : "");
+        }
+        printf("  ]\n}\n");
+        return 0;
+    }
+
+    printf("procview 0.3 — Linux 机器体检\n");
     printf("--------------------------------\n");
     printf("运行时长   %ld 天 %ld 小时 %ld 分\n", days, hours, mins);
     printf("系统负载   %.2f  %.2f  %.2f   (%ld 核)\n", l1, l5, l15, ncpu);
