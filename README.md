@@ -2,7 +2,9 @@
 
 A zero-dependency Linux machine health inspector written in C — reads `/proc`, prints a compact system summary and a sorted process list straight to the terminal.
 
-用自己的话讲：一台不装任何依赖的 Linux 机器体检仪。编译好就能跑，终端里看这台机器的 CPU、内存、负载、谁最占资源、有没有僵尸进程。
+用自己的话讲：一台不装任何依赖的 Linux 机器体检仪。编译好就能跑，终端里看这台机器的 CPU、内存、负载、谁最占资源、有没有僵尸进程；也能在浏览器里看实时仪表盘。
+
+![procview 网页仪表盘](docs/screenshot.png)
 
 ## 功能（当前 v0.5）
 
@@ -35,6 +37,30 @@ web/index.html  网页仪表盘（原生 HTML/CSS/JS，无依赖）
 Makefile        构建
 ```
 
+## 网页界面
+
+`./procview --serve` 会在本机起一个单线程小 HTTP 服务（默认端口 18080，可换）：
+
+- `GET /` → `web/index.html`：深色仪表盘，卡片显示 CPU/内存/交换/运行时长/进程数，下面是进程表，每 2 秒自动刷新
+- `GET /api/stats` → 与 `--json` 相同的 JSON；`?sort=mem` 按内存排
+
+输出示例（终端模式）：
+
+```
+procview 0.4 — Linux 机器体检
+--------------------------------
+运行时长   0 天 0 小时 34 分
+系统负载   0.07  0.06  0.00   (6 核)
+CPU 使用   0.0%
+内存       533.7 MiB / 5928.1 MiB   (9%)
+交换       0.0 MiB / 4096.0 MiB
+进程       38   僵尸 0
+
+PID     状态   %CPU   RSS(MiB)  COMMAND
+1       S        0.0       14.5  /sbin/init
+...
+```
+
 ## 数据来自哪里
 
 | 文件 | 用途 |
@@ -51,3 +77,7 @@ Makefile        构建
 - [x] `--json` 输出，给脚本用
 - [x] 每秒自动刷新（像 top 一样）
 - [x] 网页前端：卡片 + 进程表，浏览器实时看（`--serve` + `web/index.html`）
+
+## 许可证
+
+MIT © walakak
